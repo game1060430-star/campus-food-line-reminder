@@ -7,7 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.line_bot import LineConfig, bind_line_user, handle_line_text, verify_line_signature
-from app.hygiene_owner import bootstrap_password_valid, claim_pair_code, create_device_session, create_pair_code, valid_device_session, verify_owner_token_user
+from app.hygiene_owner import bootstrap_password_valid, claim_pair_code, clear_owner_login_failures, create_device_session, create_pair_code, owner_login_allowed, owner_password_valid, record_owner_login_failure, valid_device_session, verify_owner_token_user
 from app.models import Base, Branch, ClosedDate, HygieneDeviceSession, HygieneOwnerBinding, LineBindingCode, LineUserBinding, UploadConfirmation
 
 
@@ -129,6 +129,25 @@ def test_hygiene_pair_code_rejects_wrong_and_expired_codes():
 
 def test_hygiene_bootstrap_password_hash():
     assert not bootstrap_password_valid("incorrect")
+
+
+def test_hygiene_owner_password_is_configured_as_pbkdf2_hash(monkeypatch):
+    salt = bytes.fromhex("00112233445566778899aabbccddeeff")
+    digest = hashlib.pbkdf2_hmac("sha256", b"unit-test-pin", salt, 500000).hex()
+    monkeypatch.setenv("HYGIENE_OWNER_PASSWORD_HASH", f"500000:{salt.hex()}:{digest}")
+    assert owner_password_valid("unit-test-pin")
+    assert not owner_password_valid("wrong")
+
+
+def test_hygiene_owner_login_rate_limit_resets_after_success():
+    ip = "192.0.2.10"
+    clear_owner_login_failures(ip)
+    assert owner_login_allowed(ip)
+    for _ in range(5):
+        record_owner_login_failure(ip)
+    assert not owner_login_allowed(ip)
+    clear_owner_login_failures(ip)
+    assert owner_login_allowed(ip)
 
 
 def test_hygiene_device_session_requires_current_owner(monkeypatch):

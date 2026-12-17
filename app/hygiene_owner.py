@@ -5,6 +5,7 @@ import hmac
 import os
 import secrets
 import time
+import threading
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -15,6 +16,8 @@ from .models import HygieneDeviceSession, HygieneOwnerBinding, HygienePairCode
 
 # One-time bootstrap only; the password is disabled as soon as a LINE owner is bound.
 BOOTSTRAP_HASH = "500000:af047449f2641486da46fb10f73a7e39:25ef9a08992ca2f3715d8736dcb3bf6836767ab089d0bcd53a30c0bd4f57b8ad"
+_owner_login_failures: dict[str, list[float]] = {}
+_owner_login_lock = threading.Lock()
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
@@ -22,6 +25,40 @@ def bootstrap_password_valid(password: str) -> bool:
     iterations, salt, expected = BOOTSTRAP_HASH.split(":")
     actual = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(iterations))
     return hmac.compare_digest(actual, bytes.fromhex(expected))
+
+
+def owner_password_valid(password: str) -> bool:
+    """Verify the owner-selected login PIN without storing it in source control."""
+    encoded_hash = os.getenv("HYGIENE_OWNER_PASSWORD_HASH", "").strip()
+    if not encoded_hash:
+        return False
+    try:
+        iterations, salt, expected = encoded_hash.split(":", 2)
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(iterations))
+        return hmac.compare_digest(actual, bytes.fromhex(expected))
+    except (ValueError, TypeError):
+        return False
+
+
+def owner_login_allowed(ip: str) -> bool:
+    now = time.time()
+    with _owner_login_lock:
+        attempts = [stamp for stamp in _owner_login_failures.get(ip, []) if now - stamp < 900]
+        _owner_login_failures[ip] = attempts
+        return len(attempts) < 5
+
+
+def record_owner_login_failure(ip: str) -> None:
+    now = time.time()
+    with _owner_login_lock:
+        attempts = [stamp for stamp in _owner_login_failures.get(ip, []) if now - stamp < 900]
+        attempts.append(now)
+        _owner_login_failures[ip] = attempts
+
+
+def clear_owner_login_failures(ip: str) -> None:
+    with _owner_login_lock:
+        _owner_login_failures.pop(ip, None)
 
 
 def create_pair_code(db: Session) -> str:

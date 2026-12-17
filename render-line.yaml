@@ -19,6 +19,8 @@ services:
         sync: false
       - key: HYGIENE_OWNER_LINE_USER_ID
         sync: false
+      - key: HYGIENE_OWNER_PASSWORD_HASH
+        sync: false
       - key: LINE_CHANNEL_SECRET
         sync: false
       - key: LINE_CHANNEL_ACCESS_TOKEN

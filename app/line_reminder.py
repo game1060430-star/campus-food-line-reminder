@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from .database import Base, engine, get_db
 from .line_bot import LineConfig, handle_line_event, make_hygiene_owner_token, reply_text, verify_line_signature
-from .hygiene_owner import bootstrap_password_valid, bootstrap_token_valid, create_device_session, create_pair_code, valid_device_session, verify_owner_token_user
+from .hygiene_owner import bootstrap_password_valid, bootstrap_token_valid, clear_owner_login_failures, create_device_session, create_pair_code, owner_login_allowed, owner_password_valid, record_owner_login_failure, valid_device_session, verify_owner_token_user
 from .models import Branch, ClosedDate, HygieneOwnerBinding, LineBindingCode, LineUserBinding, UploadConfirmation
 from .services.excel_export import parse_excluded_dates, service_dates
 from .services.upload_reminders import send_due_upload_reminders
@@ -236,6 +236,28 @@ def hygiene_device_refresh(request: Request, db: Session = Depends(get_db)):
     session.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=90)
     db.commit()
     return {"lineToken": line_token, "expiresAt": int(time.time()) + 15 * 60}
+
+
+@app.post("/api/hygiene/owner-login")
+async def hygiene_owner_login(request: Request, db: Session = Depends(get_db)):
+    owner = db.get(HygieneOwnerBinding, 1)
+    if not owner:
+        raise HTTPException(403, "主控尚未完成首次 LINE 綁定，請先從 LINE 完成啟用。")
+    if not os.getenv("HYGIENE_OWNER_PASSWORD_HASH", "").strip():
+        raise HTTPException(503, "主控密碼尚未設定，請先從 LINE 主控連結登入。")
+    ip = request.client.host if request.client else "unknown"
+    if not owner_login_allowed(ip):
+        raise HTTPException(429, "嘗試次數過多，請 15 分鐘後再試。")
+    body = await request.json()
+    if not owner_password_valid(str(body.get("password", ""))):
+        record_owner_login_failure(ip)
+        raise HTTPException(403, "主控密碼錯誤，請確認後再試。")
+    clear_owner_login_failures(ip)
+    device_token = create_device_session(db, owner.line_user_id)
+    line_token = make_hygiene_owner_token(owner.line_user_id)
+    if not line_token:
+        raise HTTPException(503, "主控簽章尚未設定。")
+    return {"deviceToken": device_token, "lineToken": line_token, "expiresAt": int(time.time()) + 15 * 60}
 
 
 @app.get("/")
